@@ -27,10 +27,8 @@ export interface ModelSpec {
   label: string;
   group: string;
   family: "claude" | "google";
-  runner: "claude" | "agy";
+  runner: "claude";
   arg?: string;
-  account?: string;
-  pool?: "gemini" | "thirdparty";
 }
 
 export interface SessionPick {

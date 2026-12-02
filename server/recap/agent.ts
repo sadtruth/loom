@@ -130,30 +130,12 @@ const defaultSpawn: Spawn = async (args, opts) => {
   }
 };
 
-export function isAgy(bin: string): boolean {
-  return bin.includes("agy");
-}
-
 export function agentArgs(
   bin: string,
   opts?: { scratchDir?: string; prompt?: string; model?: string },
 ): string[] {
-  if (isAgy(bin)) {
-    const model = opts?.model ?? Bun.env["LOOM_RECAP_MODEL"] ?? "gemini-3.8-flash-high";
-    const args = [
-      bin,
-      ...(opts?.scratchDir ? ["--add-dir", opts.scratchDir] : []),
-      "--model",
-      model,
-      "--mode",
-      "accept-edits",
-      "--dangerously-skip-permissions",
-    ];
-    if (opts?.prompt) {
-      args.push("-p", opts.prompt);
-    }
-    return args;
-  }
+  void opts?.scratchDir;
+  void opts?.prompt;
   return [bin, "--print", "--model", opts?.model ?? "haiku", "--strict-mcp-config"];
 }
 

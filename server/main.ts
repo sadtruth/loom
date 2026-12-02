@@ -12,7 +12,6 @@
 import { dirname, join, resolve as resolvePath } from "node:path";
 import index from "../client/index.html";
 import { PROJECTS_ROOT, listProjects } from "./projects.ts";
-import { AGY_PROJECTS_ROOT } from "./agy.ts";
 import { listSessions, listSessionsForProject, transcriptPath, attachPicks } from "./sessions.ts";
 import type { SessionInfo } from "./sessions.ts";
 import { Tailer } from "./tail.ts";
@@ -192,7 +191,10 @@ function deliverRecap(sessionId: string, entry: RecapEntry | null, reason: strin
 }
 
 const ROOT = Bun.env["LOOM_PROJECTS_ROOT"] ?? PROJECTS_ROOT;
-const AGY_ROOT = Bun.env["LOOM_AGY_PROJECTS_ROOT"] ?? AGY_PROJECTS_ROOT;
+/** Where the agy transcripts used to live. The subscription ended 2026-12-02; the path stays as a
+ *  dead root so the two-source plumbing (`listProjects`, `storeFor`, train) still has a second
+ *  argument to pass, and nothing under it exists. */
+const AGY_ROOT = "/nonexistent/loom-agy";
 const POLL_MS = Number(Bun.env["LOOM_POLL_MS"] ?? 500);
 const CLAUDE_BIN = Bun.env["LOOM_CLAUDE_BIN"] ?? "claude";
 // The recap child runs the SAME binary loom drives sessions with, at `--model haiku`, which on this

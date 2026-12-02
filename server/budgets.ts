@@ -1,16 +1,12 @@
 /**
- * Multi-provider budget aggregator — server/budgets.ts.
+ * Budget aggregator — server/budgets.ts.
  *
- * Aggregates quota across the three pools the limits panel draws (BUDGET_IDS in server/models.ts):
- *   1. "commandcode"   — the Command Code subscription: monthly credits, 5-hour and weekly windows
- *   2. "g1:gemini"     — Google AI Pro (google-account-1) Gemini models pool
- *   3. "g1:thirdparty" — Google AI Pro (google-account-1) Claude & GPT models pool
+ * The limits panel draws one pool now (BUDGET_IDS in server/models.ts):
+ *   "commandcode" — the Command Code subscription: monthly credits, 5-hour and weekly windows
  *
- * Anthropic's own OAuth window and Jules' daily task count left this list on 2026-11-24: the box
- * runs on Command Code, and Jules is winding down (User: *"you can remove jules budget checking
- * since jules is winding down. You can also remove claude group anthropic models checking."*).
- * `server/usage.ts` still polls Anthropic for the legacy `/api/bar` reading, which is a different
- * surface and untouched here.
+ * Anthropic's OAuth window, Jules' task count and the two Google AI Pro pools all left
+ * (2026-11-24, and Google on 2026-12-02 when the subscription ended). `server/usage.ts` still
+ * polls Anthropic for the legacy `/api/bar` reading, which is a different surface.
  *
  * ── PERCENT CONVENTION: PERCENT USED ─────────────────────────────────────────────────────
  * All budgets report percent USED (0..100):
@@ -24,9 +20,8 @@
  * fully readable and unaffected.
  */
 
-import { BUDGET_IDS, PRIMARY_GOOGLE_ACCOUNT, type BudgetId } from "./models.ts";
+import { BUDGET_IDS, type BudgetId } from "./models.ts";
 import { readCurrentCommandCodeQuota, resetCommandCodeQuotaState } from "./quota-commandcode.ts";
-import { readCurrentGoogleQuota, resetGoogleQuotaState, type GoogleAccount } from "./quota-google.ts";
 
 export type BudgetAvailability = "ok" | "stale" | "unavailable";
 
@@ -37,7 +32,7 @@ export interface BudgetWindowBreakdown {
 }
 
 export interface BudgetEntry {
-  /** The budget id: "commandcode" | "g1:gemini" | "g1:thirdparty" */
+  /** The budget id: "commandcode" */
   id: BudgetId;
   /**
    * Percent USED (0..100).
@@ -58,9 +53,9 @@ export interface BudgetEntry {
   reason: string | null;
   /** epoch ms when this reading was taken, or null if unavailable. */
   at: number | null;
-  /** Five-hour window breakdown when available (Command Code, Google pools). */
+  /** Five-hour window breakdown when available. */
   fiveHour?: BudgetWindowBreakdown | null;
-  /** Weekly window breakdown when available (Command Code, Google pools). */
+  /** Weekly window breakdown when available. */
   weekly?: BudgetWindowBreakdown | null;
   /** Monthly window breakdown when available (Command Code only). */
   monthly?: BudgetWindowBreakdown | null;
@@ -135,118 +130,19 @@ async function getCommandCodeBudget(now: number): Promise<BudgetEntry> {
   }
 }
 
-function resolveGooglePoolEntry(
-  id: BudgetId,
-  pool: { fiveHour: { percentUsed: number; resetsAt: number | null } | null; weekly: { percentUsed: number; resetsAt: number | null } | null } | null | undefined,
-  stale: boolean,
-  reason: string | null | undefined,
-  at: number,
-  missingMsg: string
-): BudgetEntry {
-  const fiveHour = windowOf(pool?.fiveHour ?? null);
-  const weekly = windowOf(pool?.weekly ?? null);
-
-  let winner: BudgetWindowBreakdown | null = null;
-  if (fiveHour && weekly) {
-    winner = fiveHour.percent >= weekly.percent ? fiveHour : weekly;
-  } else {
-    winner = fiveHour ?? weekly ?? null;
-  }
-
-  if (winner === null) {
-    return unavailableBudget(id, missingMsg);
-  }
-
-  return {
-    id,
-    percent: winner.percent,
-    percentKind: "used",
-    resetsAt: winner.resetsAt,
-    absolute: null,
-    status: stale ? "stale" : "ok",
-    reason: stale ? (reason ?? "Google /usage failed, showing last good reading") : null,
-    at,
-    fiveHour,
-    weekly,
-    monthly: null,
-  };
-}
-
-async function getGoogleBudgets(
-  accountKey: "g1" | "g2",
-  account: GoogleAccount,
-  now: number
-): Promise<{ gemini: BudgetEntry; thirdparty: BudgetEntry }> {
-  const geminiId = `${accountKey}:gemini` as BudgetId;
-  const thirdpartyId = `${accountKey}:thirdparty` as BudgetId;
-
-  try {
-    const { quota, stale, reason } = await readCurrentGoogleQuota(account, now);
-    if (!quota) {
-      const defaultReason = reason ?? "Google quota unavailable";
-      return {
-        gemini: unavailableBudget(geminiId, defaultReason),
-        thirdparty: unavailableBudget(thirdpartyId, defaultReason),
-      };
-    }
-
-    const geminiEntry = resolveGooglePoolEntry(
-      geminiId,
-      quota.gemini,
-      stale,
-      reason,
-      quota.at,
-      "No Gemini limits in Google usage output"
-    );
-
-    const thirdpartyEntry = resolveGooglePoolEntry(
-      thirdpartyId,
-      quota.thirdparty,
-      stale,
-      reason,
-      quota.at,
-      "No Claude/GPT limits in Google usage output"
-    );
-
-    return { gemini: geminiEntry, thirdparty: thirdpartyEntry };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "failed to read Google quota";
-    return {
-      gemini: unavailableBudget(geminiId, msg),
-      thirdparty: unavailableBudget(thirdpartyId, msg),
-    };
-  }
-}
-
 /**
  * Aggregates all provider budgets concurrently.
  * Guaranteed never to throw.
  */
 export async function readCurrentBudgets(now = Date.now()): Promise<BudgetsReport> {
-  const [commandCodeRes, g1Res] = await Promise.allSettled([
-    getCommandCodeBudget(now),
-    getGoogleBudgets("g1", PRIMARY_GOOGLE_ACCOUNT, now),
-  ]);
+  const commandCodeRes = await Promise.allSettled([getCommandCodeBudget(now)]);
 
   const commandCode =
-    commandCodeRes.status === "fulfilled"
-      ? commandCodeRes.value
+    commandCodeRes[0].status === "fulfilled"
+      ? commandCodeRes[0].value
       : unavailableBudget("commandcode", "Command Code reading rejected");
 
-  const g1 =
-    g1Res.status === "fulfilled"
-      ? g1Res.value
-      : {
-          gemini: unavailableBudget("g1:gemini", "G1 reading rejected"),
-          thirdparty: unavailableBudget("g1:thirdparty", "G1 reading rejected"),
-        };
-
-  const map: Record<BudgetId, BudgetEntry> = {
-    commandcode: commandCode,
-    "g1:gemini": g1.gemini,
-    "g1:thirdparty": g1.thirdparty,
-  };
-
+  const map: Record<BudgetId, BudgetEntry> = { commandcode: commandCode };
   const list: BudgetEntry[] = BUDGET_IDS.map((id) => map[id]);
 
   return {
@@ -261,5 +157,4 @@ export async function readCurrentBudgets(now = Date.now()): Promise<BudgetsRepor
  */
 export function resetBudgetsState(): void {
   resetCommandCodeQuotaState();
-  resetGoogleQuotaState();
 }

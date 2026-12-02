@@ -212,14 +212,8 @@ export function currentActiveBudgetId(): BudgetId {
       modelId = cur.pick.model;
     }
   }
-  const spec = state.models.find((m) => m.id === modelId);
-  if (spec !== undefined) {
-    if (spec.family === "claude") return "commandcode";
-    return `g1:${spec.pool ?? "gemini"}` as BudgetId;
-  }
-  if (state.activeFamily === "google") {
-    return modelId.includes("claude") || modelId.includes("gpt") ? "g1:thirdparty" : "g1:gemini";
-  }
+  void modelId;
+  // One pool since Google went (2026-12-02); a stale g1: pick still lands here.
   return "commandcode";
 }
 

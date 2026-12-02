@@ -5,10 +5,8 @@
 
 import { type SessionPick } from "./picks.ts";
 import { PROJECTS_ROOT } from "./projects.ts";
-import { AGY_PROJECTS_ROOT } from "./agy.ts";
-import { existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 export interface SessionInfo {
   id: string;
@@ -64,17 +62,12 @@ function completeLines(text: string, dropFirst: boolean): string[] {
   return lines.filter((l) => l.length > 0);
 }
 
-/** Derive session family from disk path if not explicitly stated. */
-export function familyForDir(dir: string, agyRoot: string = AGY_PROJECTS_ROOT): "claude" | "google" {
-  try {
-    const rDir = resolve(dir);
-    const rAgy = resolve(agyRoot);
-    return rDir.startsWith(rAgy) || rDir.includes("/.loom/agy/projects") || rDir.includes("/agy/")
-      ? "google"
-      : "claude";
-  } catch {
-    return "claude";
-  }
+/** Derive session family from disk path if not explicitly stated.
+ *  One family since Google went (2026-12-02): every transcript loom lists is a Claude one. */
+export function familyForDir(dir: string, agyRoot: string = ""): "claude" {
+  void dir;
+  void agyRoot;
+  return "claude";
 }
 
 async function summarise(dir: string, file: string, family?: "claude" | "google"): Promise<SessionInfo | null> {
@@ -217,12 +210,10 @@ export async function listSessionsFromSources(sources: readonly (string | Sessio
 export async function listSessionsForProject(
   key: string,
   claudeRoot: string = PROJECTS_ROOT,
-  agyRoot: string = AGY_PROJECTS_ROOT,
+  agyRoot: string = "",
 ): Promise<SessionInfo[]> {
-  return listSessionsFromSources([
-    { dir: join(claudeRoot, key), family: "claude" },
-    { dir: join(agyRoot, key), family: "google" },
-  ]);
+  void agyRoot;
+  return listSessionsFromSources([{ dir: join(claudeRoot, key), family: "claude" }]);
 }
 
 /**
@@ -235,14 +226,11 @@ export function transcriptPath(
   projectKey: string,
   sessionId: string,
   claudeRoot: string = PROJECTS_ROOT,
-  agyRoot: string = AGY_PROJECTS_ROOT,
+  agyRoot: string = "",
 ): string | null {
+  void agyRoot;
   if (!SAFE.test(projectKey) || !SAFE.test(sessionId)) return null;
-  const agyFile = join(agyRoot, projectKey, `${sessionId}.jsonl`);
-  if (existsSync(agyFile)) return agyFile;
-  const claudeFile = join(claudeRoot, projectKey, `${sessionId}.jsonl`);
-  if (existsSync(claudeFile)) return claudeFile;
-  return claudeFile;
+  return join(claudeRoot, projectKey, `${sessionId}.jsonl`);
 }
 
 /**
@@ -253,12 +241,12 @@ export function transcriptPathForFamily(
   sessionId: string,
   family: "claude" | "google",
   claudeRoot: string = PROJECTS_ROOT,
-  agyRoot: string = AGY_PROJECTS_ROOT,
+  agyRoot: string = "",
 ): string | null {
+  void family;
+  void agyRoot;
   if (!SAFE.test(projectKey) || !SAFE.test(sessionId)) return null;
-  return family === "google"
-    ? join(agyRoot, projectKey, `${sessionId}.jsonl`)
-    : join(claudeRoot, projectKey, `${sessionId}.jsonl`);
+  return join(claudeRoot, projectKey, `${sessionId}.jsonl`);
 }
 
 export function attachPicks(sessions: SessionInfo[], picks: Record<string, SessionPick>): SessionInfo[] {
