@@ -2714,7 +2714,13 @@ function sessionStreams(): HTMLElement {
     }
   });
 
-  container.append(rowClaude, rowGoogle);
+  // Google went with the AI Pro subscription (2026-12-02): with no Google model and no Google
+  // session there is nothing for that row to show, so it is not drawn at all.
+  const hasGoogle =
+    googleSessions.length > 0 ||
+    (state.models ?? []).some((m) => m.family === "google") ||
+    (state.pendingNew && state.activeFamily === "google");
+  container.append(rowClaude, ...(hasGoogle ? [rowGoogle] : []));
   return container;
 }
 

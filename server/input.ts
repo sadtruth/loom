@@ -31,8 +31,6 @@ import { connect as netConnect } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { WORKING_SILENCE_MS } from "./activity.ts";
-import { agyArgs, agyStdinLine, appendShadowTranscriptSync, getAgyConversation, writeAgyConversationSync } from "./agy.ts";
-import { AgyFrameTranslator } from "./agy-frames.ts";
 import type { AskRule } from "./askrules.ts";
 import type { Answers, Verdict } from "./permits.ts";
 import { asModelId, runnerOf, type RunnerKind } from "./models.ts";
@@ -669,10 +667,6 @@ interface Child {
   stepper: Stepper;
   /** Which binary/harness this child is running. */
   runner: RunnerKind;
-  /** Pure translator for agy stream-json frames -> Claude transcript JSONL rows. */
-  translator?: AgyFrameTranslator;
-  /** Cumulative token usage seen from agy result frames. */
-  cumulativeTokens?: { in: number; out: number; read: number };
 }
 
 export class Runner {
@@ -712,7 +706,6 @@ export class Runner {
     private readonly permitUrl: string,
     private readonly port: number,
     private readonly onEvent: (event: JobEvent) => void,
-    private readonly stateDir: string = Bun.env["LOOM_STATE"] ?? join(import.meta.dir, "..", "state"),
   ) {}
 
   /** Called once at startup, after the settings file has been read. */
@@ -884,19 +877,7 @@ export class Runner {
       child = spawned.child;
     }
 
-    const runner = runnerOf(req.model);
     try {
-      if (runner === "agy") {
-        const prelude = this.preludes.get(req.sessionId);
-        if (prelude !== undefined) {
-          this.preludes.delete(req.sessionId);
-        }
-        const fullText = prelude !== undefined && prelude.length > 0 ? `${prelude}\n\n${req.text}` : req.text;
-        if (child.translator !== undefined) {
-          child.translator.feedUserPrompt(fullText);
-        }
-        writeLine(child.stdinFd, agyStdinLine(fullText));
-      } else {
         // Images first, text after — the shape verified by spike (the model described the pixel).
         const content: unknown[] = req.images.map((image) => ({
           type: "image",
@@ -914,7 +895,6 @@ export class Runner {
         if (req.text.trim().length > 0) content.push({ type: "text", text: req.text });
 
         writeLine(child.stdinFd, JSON.stringify({ type: "user", message: { role: "user", content } }));
-      }
     } catch (error) {
       // A dead pipe means the child went away between our check and this write.
       this.retire(req.sessionId, "child pipe closed");
@@ -1036,7 +1016,6 @@ export class Runner {
     },
   ): Child {
     const runner = seed.runner ?? runnerOf(seed.spec.split("|")[0] ?? "default");
-    const cwd = seed.cwd;
     const child: Child = {
       handle: seed.handle,
       dir: seed.dir,
@@ -1058,7 +1037,6 @@ export class Runner {
       controls: new Map(),
       retiring: false,
       runner,
-      translator: runner === "agy" ? new AgyFrameTranslator({ sessionId, cwd }) : undefined,
       // The step is pushed the moment it changes — a floored label is already slow enough without
       // waiting for a poll on top of it.
       stepper: new Stepper((label) => {
@@ -1099,48 +1077,7 @@ export class Runner {
     const runner = runnerOf(req.model);
     let proc: Bun.Subprocess;
     try {
-      if (runner === "agy") {
-        const convId = req.resume ? getAgyConversation(req.sessionId, this.stateDir) : null;
-        if (req.resume && convId === null) {
-          const warning =
-            "this Gemini session's conversation id is missing — starting a new conversation, so it will not remember what came before";
-          this.onEvent({
-            sessionId: req.sessionId,
-            state: "error",
-            detail: warning,
-            queued: 0,
-            pending: [],
-            step: null,
-            stepMs: 0,
-          });
-          const breakRow = JSON.stringify({
-            sessionId: req.sessionId,
-            uuid: crypto.randomUUID(),
-            parentUuid: null,
-            type: "system",
-            timestamp: new Date().toISOString(),
-            cwd: req.cwd,
-            message: {
-              role: "system",
-              content: [{ type: "text", text: warning }],
-            },
-          });
-          appendShadowTranscriptSync(req.cwd, req.sessionId, [breakRow]);
-        }
-        const argv = agyArgs(req, convId);
-        proc = Bun.spawn(argv, {
-          cwd: req.cwd,
-          stdin: stdinFd,
-          stdout: outFd,
-          stderr: errFd,
-          env: {
-            ...process.env,
-            NO_PROXY: "localhost,127.0.0.1,::1",
-            no_proxy: "localhost,127.0.0.1,::1",
-          },
-        });
-      } else {
-        proc = Bun.spawn(childArgs(this.bin, req), {
+      proc = Bun.spawn(childArgs(this.bin, req), {
           cwd: req.cwd,
           stdin: stdinFd,
           stdout: outFd,
@@ -1165,7 +1102,6 @@ export class Runner {
             LOOM_PERMIT_HOME: homedir(),
           },
         });
-      }
     } catch (error) {
       closeQuietly(stdinFd);
       closeQuietly(outFd);
@@ -1296,95 +1232,6 @@ export class Runner {
       row = JSON.parse(line) as Record<string, unknown>;
     } catch {
       return; // Non-JSON stdout noise is not a failure.
-    }
-
-    if (child.runner === "agy") {
-      const event = row["event"];
-      if (event === "init") {
-        const convId = typeof row["conversation_id"] === "string" ? row["conversation_id"] : undefined;
-        if (convId !== undefined) {
-          writeAgyConversationSync(sessionId, convId, this.stateDir);
-        }
-      }
-
-      if (child.translator !== undefined) {
-        const translated = child.translator.feed(row);
-        if (translated.length > 0) {
-          appendShadowTranscriptSync(child.cwd, sessionId, translated);
-        }
-      }
-
-      if (event === "step_update") {
-        const su = row["step_update"] as Record<string, unknown> | undefined;
-        if (su !== undefined) {
-          const stepType = su["step_type"];
-          if (stepType === "tool" && typeof su["tool_name"] === "string") {
-            const toolInfo = su["tool_info"] as Record<string, unknown> | undefined;
-            child.stepper.feed({
-              type: "assistant",
-              message: {
-                content: [{ type: "tool_use", name: su["tool_name"], input: toolInfo?.["parameters"] ?? {} }],
-              },
-            });
-          } else if (stepType === "agent_response") {
-            const usage = su["usage"] as Record<string, unknown> | undefined;
-            const thinking = Number(usage?.["thinking_tokens"] ?? 0);
-            if (thinking > 0) {
-              child.stepper.feed({
-                type: "system",
-                subtype: "thinking_tokens",
-                estimated_tokens_delta: thinking,
-              });
-            }
-            if (typeof su["text_delta"] === "string" && su["text_delta"].length > 0) {
-              child.stepper.feed({ type: "assistant", message: { content: [{ type: "text" }] } });
-            }
-          }
-        }
-        return;
-      }
-
-      if (event !== "result") {
-        return;
-      }
-
-      // One `result` per turn in agy
-      child.stepper.reset();
-      child.pending.shift();
-      child.queued = child.pending.length;
-      child.lastUsed = Date.now();
-      this.armIdle(sessionId, child);
-
-      const res = row["result"] as Record<string, unknown> | undefined;
-      const convId = typeof res?.["conversation_id"] === "string" ? res["conversation_id"] : undefined;
-      if (convId !== undefined) {
-        writeAgyConversationSync(sessionId, convId, this.stateDir);
-      }
-
-      const usage = res?.["usage"] as Record<string, unknown> | undefined;
-      const rawIn = Number(usage?.["input_tokens"] ?? 0);
-      const rawOut = Number(usage?.["output_tokens"] ?? 0);
-      const rawRead = Number(usage?.["cache_read_tokens"] ?? 0);
-      const prev = child.cumulativeTokens ?? { in: 0, out: 0, read: 0 };
-      const inTok = Math.max(0, rawIn - prev.in);
-      const outTok = Math.max(0, rawOut - prev.out);
-      const readTok = Math.max(0, rawRead - prev.read);
-      child.cumulativeTokens = { in: rawIn, out: rawOut, read: rawRead };
-      child.lastCache = `in ${inTok} / out ${outTok}${readTok > 0 ? ` / read ${readTok}` : ""}`;
-      this.persist(sessionId, child);
-
-      const failed = res?.["status"] === "ERROR";
-      const errDetail = typeof res?.["error"] === "string" ? res["error"] : "error";
-      this.onEvent({
-        sessionId,
-        state: failed ? "error" : "done",
-        detail: failed ? errDetail : `done · ${inTok + outTok} tokens`,
-        queued: child.queued,
-        pending: [...child.pending],
-        step: null,
-        stepMs: 0,
-      });
-      return;
     }
 
     if (row["type"] === "control_request") {
