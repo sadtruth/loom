@@ -83,8 +83,6 @@ import type { Entry as RecapEntry } from "./recap/ledger.ts";
 import { readAll as readSeen, writeOwn as writeSeen } from "./seen.ts";
 import { readDraft, writeDraft } from "./drafts.ts";
 import { SubagentWatcher } from "./subagent-watcher.ts";
-import { createTask, julesClientOrNull, listTasks, readTask, startPolling } from "./jules/service.ts";
-import { isTerminalState } from "./jules/parser.ts";
 
 /**
  * A session worktree's server binds ITS OWN port, whoever starts it and whatever it inherits
@@ -139,21 +137,6 @@ const LINKS_DIR =
 // see `compactLinks`'s doc comment in links.ts. `writeLink` only ever appends, so the very first
 // write in this process's lifetime must not land on an unmigrated file (item 55).
 await compactLinks(LINKS_DIR);
-
-const initialJulesTasks = await listTasks(STATE_DIR);
-const julesClient = julesClientOrNull(join(import.meta.dir, "..", "..", "jules"));
-if (julesClient !== null) {
-  for (const task of initialJulesTasks) {
-    if (!isTerminalState(task.state)) {
-      startPolling(
-        STATE_DIR,
-        task.id,
-        (t) => broadcastToSession(t.loomSession, { type: "jules", task: t }),
-        (id) => julesClient.getSession(id)
-      );
-    }
-  }
-}
 
 /**
  * Sessions this process has already settled the link question for — the adoption check below reads
@@ -266,7 +249,6 @@ type Frame =
        *  (requirement 181). Only ever set on `running`. */
       startedAt: string | null;
     }
-  | { type: "jules"; task: unknown }
   | { type: "error"; message: string };
 
 class Watcher {
@@ -632,8 +614,6 @@ type Routes =
   | "/api/session-state"
   | "/api/test/drop-sockets"
   | "/api/test/retire"
-  | "/api/jules"
-  | "/api/jules/task"
   | "/api/train"
   | "/api/transcript"
   | "/api/seen";
@@ -2314,50 +2294,6 @@ const server = Bun.serve<SocketData, Routes>({
         }
         return json({ dropped });
       },
-    },
-
-    "/api/jules": async (req) => {
-      const denied = requireAuth(req);
-      if (denied !== null) return denied;
-      const url = new URL(req.url);
-      const id = url.searchParams.get("id");
-      if (id !== null) {
-        const task = await readTask(STATE_DIR, id);
-        if (task === null) return json({ error: "no such task" }, 404);
-        return json(task);
-      }
-      return json(await listTasks(STATE_DIR));
-    },
-
-    "/api/jules/task": async (req) => {
-      const denied = requireAuth(req);
-      if (denied !== null) return denied;
-      if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
-      const client = julesClientOrNull(join(import.meta.dir, "..", "..", "jules"));
-      if (client === null) return json({ error: "no jules api key" }, 503);
-      
-      const body = (await req.json()) as {
-        session: string;
-        prompt: string;
-        title: string;
-        source: string | null;
-        branch: string | null;
-      };
-      
-      const task = await createTask(
-        STATE_DIR,
-        { loomSession: body.session, prompt: body.prompt, title: body.title, source: body.source, branch: body.branch },
-        () => client.createSession({ prompt: body.prompt, title: body.title, source: body.source ?? undefined, branch: body.branch ?? undefined })
-      );
-
-      startPolling(
-        STATE_DIR,
-        task.id,
-        (t) => broadcastToSession(t.loomSession, { type: "jules", task: t }),
-        (id) => client.getSession(id)
-      );
-      
-      return json(task);
     },
 
     // Test-only: force one session's child to retire (`Runner.testRetire`) without contriving a
